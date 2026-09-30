@@ -8,6 +8,7 @@ import com.cyanrocks.ai.vo.ContactDetailVO;
 import com.cyanrocks.ai.vo.WecomContactVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -17,9 +18,11 @@ import java.util.List;
 /**
  * 企业微信客户同步定时任务
  * 每5分钟执行一次，同步企微客户数据到本地数据库
+ * 仅在 prod 环境生效，dev 环境不启动
  * @author yangshihao
  */
 @Slf4j
+@Profile("prod")
 @Component
 public class QywxContactSyncTask {
 

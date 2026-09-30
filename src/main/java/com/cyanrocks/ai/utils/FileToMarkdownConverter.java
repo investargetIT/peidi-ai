@@ -70,6 +70,8 @@ public class FileToMarkdownConverter {
 
     private static final String UPLOAD_PDF_PATH = "ai/pdf/";
     private static final String UPLOAD_MARKDOWN_PATH = "ai/pdf-markdown/";
+    /** 分片文件在 OSS 上的存放前缀；可在 OSS 给该前缀配生命周期规则兜底清理残留分片 */
+    private static final String CHUNK_OSS_PATH = "ai/pdf-chunk/";
 
     @Autowired
     private MilvusUtils milvusUtils;
@@ -177,20 +179,8 @@ public class FileToMarkdownConverter {
                             .eq(AiMilvusPdfMarkdown::getTitle, pdfRequest.getTitle()).isNotNull(AiMilvusPdfMarkdown::getMilvusId)))) {
                         throw new BusinessException(500, "该文件已存在");
                     }
-                    // 如果没重复，发送所有分片任务到rabbitmq并发模型处理
-                    String requestId = UUID.randomUUID().toString();
-                    for (int i = 0; i < splitPdfs.size(); i++) {
-                        System.out.println("存入rabbitMQ第" + (i+1) + "份");
-
-                        PdfChunkTask task = new PdfChunkTask();
-                        task.setRequestId(requestId);
-                        task.setRequestStr(request);
-                        task.setSplitPdf(splitPdfs.get(i));
-                        task.setBatchNo(i + 1);
-                        task.setSource(source);
-                        task.setOriginalFilename(file.getOriginalFilename());
-                        rabbitTemplate.convertAndSend(RabbitMQConfig.PDF_PROCESS_QUEUE, task);
-                    }
+                    // 分片先传 OSS，消息里只带路径；投递失败自动回滚
+                    sendChunkTasks(splitPdfs, request, source, file.getOriginalFilename(), lockKey, pdfRequest.getTitle());
                     Files.deleteIfExists(tempFile);
                     return; // 异步处理，直接返回
                 }
@@ -229,20 +219,8 @@ public class FileToMarkdownConverter {
                             .eq(AiMilvusPdfMarkdown::getTitle, pdfRequest.getTitle()).isNotNull(AiMilvusPdfMarkdown::getMilvusId)))) {
                         throw new BusinessException(500, "该文件已存在");
                     }
-                    // 发送所有分片任务到rabbitmq并发模型处理
-                    String requestId = UUID.randomUUID().toString();
-                    for (int i = 0; i < splitDocs.size(); i++) {
-                        System.out.println("存入rabbitMQ第" + (i + 1) + "份");
-
-                        PdfChunkTask task = new PdfChunkTask();
-                        task.setRequestId(requestId);
-                        task.setRequestStr(request);
-                        task.setSplitPdf(splitDocs.get(i)); // 使用同一个 PdfChunkTask，字段名虽为 splitPdf 但实际可以是任意文件字节
-                        task.setBatchNo(i + 1);
-                        task.setSource(source);
-                        task.setOriginalFilename(file.getOriginalFilename());
-                        rabbitTemplate.convertAndSend(RabbitMQConfig.PDF_PROCESS_QUEUE, task);
-                    }
+                    // 分片先传 OSS，消息里只带路径；投递失败自动回滚
+                    sendChunkTasks(splitDocs, request, source, file.getOriginalFilename(), lockKey, pdfRequest.getTitle());
                     Files.deleteIfExists(tempFile);
                     return; // 异步处理，直接返回
                 }
@@ -270,6 +248,56 @@ public class FileToMarkdownConverter {
 
     }
 
+    /**
+     * 把拆分后的分片先上传 OSS，再往队列投递任务消息。
+     *
+     * 消息体里只带 OSS 路径、不带分片字节：单个分片动辄几十 MB，直接序列化进消息会撑爆 broker 内存，
+     * 写超大 frame 时容易触发 Connection reset / Broken pipe（表现就是上传接口 500）。
+     *
+     * 任意一步失败都会回滚：删除已上传的分片、释放上传锁、删除占位记录，
+     * 保证用户可以立刻重传（否则会被"文件正在处理中"/"该文件已存在"挡 20 分钟）。
+     *
+     * @param chunks           分片文件字节
+     * @param request          原始请求 json
+     * @param source           原文件在 OSS 上的路径
+     * @param originalFilename 原文件名
+     * @param lockKey          本次上传的 redis 锁 key
+     * @param title            知识库标题
+     */
+    private void sendChunkTasks(List<byte[]> chunks, String request, String source, String originalFilename,
+                                String lockKey, String title) {
+        String requestId = UUID.randomUUID().toString();
+        List<String> uploadedKeys = new ArrayList<>();
+        try {
+            for (int i = 0; i < chunks.size(); i++) {
+                String chunkKey = CHUNK_OSS_PATH + requestId + "/" + (i + 1) + ".pdf";
+                ossUtils.uploadToOss(chunkKey, chunks.get(i));
+                uploadedKeys.add(chunkKey);
+
+                PdfChunkTask task = new PdfChunkTask();
+                task.setRequestId(requestId);
+                task.setRequestStr(request);
+                task.setChunkSource(chunkKey);
+                task.setBatchNo(i + 1);
+                task.setSource(source);
+                task.setOriginalFilename(originalFilename);
+                System.out.println("存入rabbitMQ第" + (i + 1) + "份");
+                rabbitTemplate.convertAndSend(RabbitMQConfig.PDF_PROCESS_QUEUE, task);
+            }
+        } catch (Exception e) {
+            System.err.println("分片任务投递失败，开始回滚: " + e.getMessage());
+            e.printStackTrace();
+            uploadedKeys.forEach(ossUtils::deleteFromOss);
+            redisTemplate.delete(lockKey);
+            // 删除本次开头插入的占位记录(batchNo=0 且未写入 milvus)，否则重传会被判为"该文件已存在"
+            aiMilvusPdfMarkdownMapper.delete(Wrappers.<AiMilvusPdfMarkdown>lambdaQuery()
+                    .eq(AiMilvusPdfMarkdown::getTitle, title)
+                    .eq(AiMilvusPdfMarkdown::getBatchNo, 0)
+                    .isNull(AiMilvusPdfMarkdown::getMilvusId));
+            throw new BusinessException(500, "任务投递失败，请稍后重试");
+        }
+    }
+
     public List<byte[]> splitPdfWithOverlap(Path file) {
         try (PDDocument document = PDDocument.load(file.toFile())) {
             document.setAllSecurityToBeRemoved(true);
@@ -277,7 +305,20 @@ public class FileToMarkdownConverter {
             AiEnum chunkPageEnum = aiEnumMapper.selectOne(Wrappers.<AiEnum>lambdaQuery()
                     .eq(AiEnum::getType, "chunkPage"));
             int chunkPage = Integer.parseInt(chunkPageEnum.getValue());
-            // 1. 页数 ≤ 10，不拆分
+            // 重叠页数，可通过 ai_enum(type=chunkPageOverlap) 调整；未配置时保持原来的 1 页重叠
+            AiEnum chunkPageOverlapEnum = aiEnumMapper.selectOne(Wrappers.<AiEnum>lambdaQuery()
+                    .eq(AiEnum::getType, "chunkPageOverlap"));
+            int overlapPage = chunkPageOverlapEnum == null ? 1 : Integer.parseInt(chunkPageOverlapEnum.getValue());
+            if (overlapPage < 0) {
+                overlapPage = 0;
+            }
+            // 重叠不能超过分片页数-1，否则每次只前进 0 页会死循环
+            if (overlapPage > chunkPage - 1) {
+                overlapPage = Math.max(chunkPage - 1, 0);
+            }
+            System.out.println("分片页数:" + chunkPage + "，重叠页数:" + overlapPage);
+
+            // 1. 页数 ≤ 分片页数，不拆分
             if (totalPages <= chunkPage) {
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 document.save(baos);
@@ -288,7 +329,7 @@ public class FileToMarkdownConverter {
             int currentStart = 1; // 1-based，用户视角的页码
 
             while (currentStart <= totalPages) {
-                // 计算当前分片的结束页（最多取10页）
+                // 计算当前分片的结束页（最多取 chunkPage 页）
                 int endPage = Math.min(currentStart + (chunkPage-1), totalPages);
 
                 // 创建新文档，收集 [currentStart, endPage] 的页（注意：PDFBox 是 0-based）
@@ -306,11 +347,11 @@ public class FileToMarkdownConverter {
                     partDoc.close();
                 }
 
-                // 更新下一段的起始页：重叠最后一页
+                // 更新下一段的起始页：重叠最后 overlapPage 页
                 if (endPage >= totalPages) {
                     break; // 已到末尾，退出
                 }
-                currentStart = endPage; // 重叠：下一段从当前段最后一页开始
+                currentStart = endPage - overlapPage + 1;
             }
 
             return resultBytes;

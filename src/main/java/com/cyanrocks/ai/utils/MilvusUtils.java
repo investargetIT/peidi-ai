@@ -19,6 +19,7 @@ import io.milvus.v2.service.collection.request.*;
 import io.milvus.v2.service.vector.request.*;
 import io.milvus.v2.service.vector.request.data.FloatVec;
 import io.milvus.v2.service.vector.response.*;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -35,6 +36,7 @@ import java.util.stream.Collectors;
  * @Author wjq
  * @Date 2025/3/19 16:01
  */
+@Slf4j
 @Component
 public class MilvusUtils {
     private static final int VECTOR_DIM = 1024; // all-MiniLM-L6-v2的维度
@@ -54,9 +56,14 @@ public class MilvusUtils {
     private AiGbiExplainMapper aiGbiExplainMapper;
     @Autowired
     private EmbeddingResourceManager embeddingResourceManager;
+    @Autowired
+    private RerankManager rerankManager;
 
     @Value("${milvus.uri}")
     private String milvusUri;
+
+    /** 送入 rerank 的单个文档最大长度(字符)，控制 token 消耗与延迟 */
+    private static final int MAX_RERANK_DOC_LENGTH = 1000;
 
     // 主处理流程
     public void processFileData(List<AiMilvusPdfMarkdown> inputList, String collectionName) throws Exception {
@@ -1716,8 +1723,8 @@ public class MilvusUtils {
      * @return 检索结果
      */
     public VectorSearchRespVO pureVectorSearch(String question, String collectionName, String userId, String filterReportType, Integer topK) {
-        String que = question.trim().replace("\r", "").replace("\n", "");
-        String rewriteQuestion = "";
+//        String que = question.trim().replace("\r", "").replace("\n", "");
+        String rewriteQuestion = question.trim().replace("\r", "").replace("\n", "");;
         VectorSearchRespVO result = new VectorSearchRespVO();
 
         ConnectConfig config = ConnectConfig.builder()
@@ -1727,22 +1734,22 @@ public class MilvusUtils {
         try {
             client = new MilvusClientV2(config);
 
-            // 根据最近一条问题，重写问题
-            List<AiQueryHistory> historyList = aiQueryHistoryMapper.selectPage(new Page<>(1, 1), Wrappers.<AiQueryHistory>lambdaQuery()
-                    .eq(AiQueryHistory::getUserId, userId).eq(AiQueryHistory::getSource, "纯向量检索")
-                    .orderByDesc(AiQueryHistory::getCreateAt)).getRecords();
-
-            if (CollectionUtil.isEmpty(historyList)) {
-                rewriteQuestion = que;
-            } else if (null == historyList.get(0).getRewriteQuery()) {
-                if (null == historyList.get(0).getQuery()) {
-                    rewriteQuestion = que;
-                } else {
-                    rewriteQuestion = aiModelUtils.callWithRewriteQuestion(que, historyList.get(0).getQuery());
-                }
-            } else {
-                rewriteQuestion = aiModelUtils.callWithRewriteQuestion(que, historyList.get(0).getRewriteQuery());
-            }
+//            // 根据最近一条问题，重写问题
+//            List<AiQueryHistory> historyList = aiQueryHistoryMapper.selectPage(new Page<>(1, 1), Wrappers.<AiQueryHistory>lambdaQuery()
+//                    .eq(AiQueryHistory::getUserId, userId).eq(AiQueryHistory::getSource, "纯向量检索")
+//                    .orderByDesc(AiQueryHistory::getCreateAt)).getRecords();
+//
+//            if (CollectionUtil.isEmpty(historyList)) {
+//                rewriteQuestion = que;
+//            } else if (null == historyList.get(0).getRewriteQuery()) {
+//                if (null == historyList.get(0).getQuery()) {
+//                    rewriteQuestion = que;
+//                } else {
+//                    rewriteQuestion = aiModelUtils.callWithRewriteQuestion(que, historyList.get(0).getQuery());
+//                }
+//            } else {
+//                rewriteQuestion = aiModelUtils.callWithRewriteQuestion(que, historyList.get(0).getRewriteQuery());
+//            }
             System.out.println("查询问题:" + rewriteQuestion);
 
             // 获取topK配置
@@ -1761,6 +1768,9 @@ public class MilvusUtils {
                 filter.append("reportType == \"").append(filterReportType).append("\"");
             }
 
+            // 粗排过采样:多召回一些候选，供 rerank 精排后取 topK
+            int candidateK = Math.max(topK * 3, 10);
+
             // 执行向量检索
             SearchResp searchResp = client.search(SearchReq.builder()
                     .collectionName(collectionName)
@@ -1768,7 +1778,7 @@ public class MilvusUtils {
                     .data(Collections.singletonList(new FloatVec(embeddingResourceManager.embedText(rewriteQuestion))))
                     .annsField("vector")
                     .searchParams(searchParams)
-                    .topK(topK)
+                    .topK(candidateK)
                     .outputFields(Arrays.asList("title", "source", "text", "reportType"))
                     .build());
 
@@ -1789,6 +1799,9 @@ public class MilvusUtils {
                     results.add(searchResult);
                 }
             }
+
+            // rerank 精排:按相关度降序取前 topK 条(不按分数过滤)
+            results = rerankTopK(rewriteQuestion, results, topK);
 
             result.setRewriteQuestion(rewriteQuestion);
             result.setResults(results);
@@ -1814,5 +1827,42 @@ public class MilvusUtils {
                 }
             }
         }
+    }
+
+    /**
+     * rerank 精排取 topK:
+     * 1. 调用 gte-rerank-v2 对候选结果重打分，score 替换为 rerank 相关度分数并按分数降序;
+     * 2. 不按分数阈值过滤，直接返回精排后的前 topK 条(是否采纳由调用方结合分数/业务决定);
+     * 3. rerank 调用失败时降级为向量相似度分数排序并返回前 topK 条。
+     *    注意:gte-rerank-v2 相关度分数量纲偏低(真答 0.4~0.9、噪音 0.1~0.45 有重叠)，
+     *    分数仅作排序依据，不建议直接按绝对分数阈值过滤。
+     */
+    private List<VectorSearchRespVO.SearchResult> rerankTopK(String query,
+                                                            List<VectorSearchRespVO.SearchResult> candidates,
+                                                            int topK) {
+        if (CollectionUtil.isEmpty(candidates)) {
+            return candidates;
+        }
+        List<String> documents = candidates.stream()
+                .map(r -> {
+                    String doc = (null == r.getTitle() ? "" : r.getTitle() + "\n")
+                            + (null == r.getText() ? "" : r.getText());
+                    return doc.length() > MAX_RERANK_DOC_LENGTH
+                            ? doc.substring(0, MAX_RERANK_DOC_LENGTH) : doc;
+                })
+                .collect(Collectors.toList());
+        try {
+            List<Double> rerankScores = rerankManager.rerank(query, documents);
+            for (int i = 0; i < candidates.size(); i++) {
+                candidates.get(i).setScore(rerankScores.get(i).floatValue());
+            }
+        } catch (Exception e) {
+            log.error("Rerank 失败，降级为向量相似度排序，query={}", query, e);
+        }
+        return candidates.stream()
+                .filter(r -> null != r.getScore())
+                .sorted((a, b) -> Float.compare(b.getScore(), a.getScore()))
+                .limit(topK)
+                .collect(Collectors.toList());
     }
 }

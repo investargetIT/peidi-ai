@@ -62,6 +62,14 @@ public class WecomeGroupSendConfig {
     private String content;
 
     /**
+     * 标签过滤,按照标签顺序过滤,多个 ｜ 分割
+     * 为空则不过滤；非空时客户tags需按顺序包含这些标签
+     */
+    @Column(name = "tag_filter", length = 100)
+    @TableField("tag_filter")
+    private String tagFilter;
+
+    /**
      * 逻辑删除：0-正常，1-已删除
      */
     @Column(name = "is_del", nullable = false)
