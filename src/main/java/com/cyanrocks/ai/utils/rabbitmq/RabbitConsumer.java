@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.cyanrocks.ai.dao.entity.AiDraw;
 import com.cyanrocks.ai.dao.entity.AiMilvusPdfMarkdown;
 import com.cyanrocks.ai.dao.mapper.AiDrawMapper;
+import com.cyanrocks.ai.dao.mapper.AiMilvusPdfMarkdownMapper;
 import com.cyanrocks.ai.service.AiDrawService;
 import com.cyanrocks.ai.utils.AiModelUtils;
 import com.cyanrocks.ai.utils.MilvusUtils;
@@ -27,12 +28,12 @@ import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.rabbit.support.ListenerExecutionFailedException;
 import org.springframework.amqp.support.AmqpHeaders;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.messaging.handler.annotation.Header;
@@ -71,7 +72,12 @@ public class RabbitConsumer {
     @Autowired
     private AiDrawMapper aiDrawMapper;
     @Autowired
+    private AiMilvusPdfMarkdownMapper aiMilvusPdfMarkdownMapper;
+    @Autowired
     private HttpClientService httpClientService;
+    @Autowired
+    @Qualifier("defaultHttpClient")
+    private CloseableHttpClient httpClient;
     @Value("${wechat.kefu.secret}")
     private String secret;
     @Value("${wechat.kefu.cropid}")
@@ -88,15 +94,41 @@ public class RabbitConsumer {
         try {
             System.out.println("处理第 " + task.getBatchNo() + " 份");
             List<AiMilvusPdfMarkdown> pdfRecordMilvusList = new ArrayList<>();
+            AiMilvusPdfMarkdown pdfRequest = JSON.toJavaObject(JSON.parseObject(task.getRequestStr()), AiMilvusPdfMarkdown.class);
+
+            // 幂等校验：ack 失败(连接断开/消费超时)时 broker 会重投该消息，
+            // 已完成的分片直接跳过，避免同一个分片被重复写入知识库
+            Integer done = aiMilvusPdfMarkdownMapper.selectCount(Wrappers.<AiMilvusPdfMarkdown>lambdaQuery()
+                    .eq(AiMilvusPdfMarkdown::getTitle, pdfRequest.getTitle())
+                    .eq(AiMilvusPdfMarkdown::getBatchNo, task.getBatchNo())
+                    .isNotNull(AiMilvusPdfMarkdown::getMilvusId));
+            if (done != null && done > 0) {
+                System.out.println("第 " + task.getBatchNo() + " 份已处理完成，跳过重投消息");
+                deleteChunkObject(task);
+                basicAck(deliveryTag, channel);
+                return;
+            }
+
+            // 新消息只带 OSS 路径(消息体小，不会撑爆 broker)，历史消息仍是内嵌字节
+            byte[] chunkBytes = task.getSplitPdf();
+            if (chunkBytes == null || chunkBytes.length == 0) {
+                if (task.getChunkSource() == null || task.getChunkSource().trim().isEmpty()) {
+                    throw new RuntimeException("分片内容为空，batchNo=" + task.getBatchNo());
+                }
+                chunkBytes = ossUtils.downloadFromOss(task.getChunkSource());
+                if (chunkBytes == null || chunkBytes.length == 0) {
+                    throw new RuntimeException("从 OSS 下载分片失败: " + task.getChunkSource());
+                }
+            }
+
             // 逻辑处理
             targetPath =  Files.createTempFile("chunk" + task.getBatchNo() + "_openai_", task.getOriginalFilename());
             Files.write(
                     targetPath,
-                    task.getSplitPdf(),
+                    chunkBytes,
                     StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING
             );
-            AiMilvusPdfMarkdown pdfRequest = JSON.toJavaObject(JSON.parseObject(task.getRequestStr()), AiMilvusPdfMarkdown.class);
             String fullResponse = aiModelUtils.processFile(targetPath);
             if (fullResponse == null || fullResponse.isEmpty()) {
                 throw new RuntimeException("PDF处理失败，模型返回为空");
@@ -110,14 +142,12 @@ public class RabbitConsumer {
             System.out.println("开始写入数据库");
             milvusUtils.processFileData(pdfRecordMilvusList, "pdf_markdown");
             System.out.println("第 " + task.getBatchNo() + " 份完成");
-            channel.basicAck(deliveryTag, false);
+            deleteChunkObject(task);
+            basicAck(deliveryTag, channel);
         } catch (Exception e) {
             System.err.println("处理失败: " + e.getMessage());
-            try {
-                channel.basicNack(deliveryTag, false, false);
-            } catch (IOException ex) {
-                System.err.println("nack 失败，消息状态未知:" + ex);
-            }
+            e.printStackTrace();
+            basicNack(deliveryTag, channel);
         } finally {
             if (targetPath != null) {
                 try {
@@ -126,6 +156,60 @@ public class RabbitConsumer {
                     System.err.println("清理临时文件失败: " + ex.getMessage());
                 }
             }
+        }
+    }
+
+    /**
+     * 处理完成后清理 OSS 上的分片文件。
+     *
+     * 仅在处理成功(或判定为重复消息)时调用；处理失败时保留分片，便于排查或从死信队列重放。
+     * 兜底方案：给 OSS 的 ai/pdf-chunk/ 前缀配置生命周期规则自动清理残留。
+     */
+    private void deleteChunkObject(PdfChunkTask task) {
+        if (task.getChunkSource() == null || task.getChunkSource().trim().isEmpty()) {
+            return;
+        }
+        try {
+            ossUtils.deleteFromOss(task.getChunkSource());
+        } catch (Exception e) {
+            System.err.println("清理 OSS 分片失败: " + task.getChunkSource() + ", " + e.getMessage());
+        }
+    }
+
+    /**
+     * 安全 ack。
+     *
+     * 连接因心跳超时/consumer_timeout/broker 重启被关闭时，basicAck 会抛 AmqpIOException(Broken pipe)，
+     * 这里兜底捕获，避免它冒泡成 ListenerExecutionFailedException 掩盖真实异常。
+     * ack 未送达时消息仍是 unacked，连接恢复后 broker 会重投(依赖分片幂等校验去重)。
+     */
+    private void basicAck(long deliveryTag, Channel channel) {
+        if (!channel.isOpen()) {
+            System.err.println("channel 已关闭，跳过 ack，消息将在连接恢复后被 broker 重投: tag=" + deliveryTag);
+            return;
+        }
+        try {
+            channel.basicAck(deliveryTag, false);
+        } catch (Exception e) {
+            System.err.println("ack 失败(连接可能已断开)，消息将在连接恢复后被 broker 重投: tag=" + deliveryTag + ", " + e.getMessage());
+        }
+    }
+
+    /**
+     * 安全 nack。
+     *
+     * 注意：basicNack 抛出的是 AmqpIOException(RuntimeException)，不能被 catch(IOException) 捕获，
+     * 原实现会因此把异常抛出监听方法。
+     */
+    private void basicNack(long deliveryTag, Channel channel) {
+        if (!channel.isOpen()) {
+            System.err.println("channel 已关闭，跳过 nack，消息将在连接恢复后被 broker 重投: tag=" + deliveryTag);
+            return;
+        }
+        try {
+            channel.basicNack(deliveryTag, false, false);
+        } catch (Exception e) {
+            System.err.println("nack 失败(连接可能已断开)，消息将在连接恢复后被 broker 重投: tag=" + deliveryTag + ", " + e.getMessage());
         }
     }
 
@@ -169,7 +253,6 @@ public class RabbitConsumer {
             Map<String, String> searchResult = milvusUtils.semanticSearch2(question, null, "pdf_markdown"
                     , sMsgObject.getJSONObject("from").getString("userid"), "AAT孵化项目组","callWithMessageWithImg");
 
-            CloseableHttpClient httpClient = HttpClients.createDefault();
             HttpPost httpPost = new HttpPost(sMsgObject.getString("response_url").trim());
             httpPost.setHeader("Content-Type", "application/json");
 
@@ -276,7 +359,6 @@ public class RabbitConsumer {
             Map<String, String> searchResult = milvusUtils.semanticSearch3(question, files, "pdf_markdown"
                     , rabbitObject.getString("touser"), "AAT孵化项目组","callWithMessageWithImg");
 
-            CloseableHttpClient httpClient = HttpClients.createDefault();
             HttpPost sendPost = new HttpPost("https://qyapi.weixin.qq.com/cgi-bin/kf/send_msg?access_token="+token);
             sendPost.setHeader("Content-Type", "application/json");
             JSONObject sendReq = new JSONObject();

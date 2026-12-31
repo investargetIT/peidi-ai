@@ -12,8 +12,8 @@ import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import com.alibaba.fastjson.JSONArray;
@@ -64,6 +64,9 @@ public class WenwenControler {
     private StringRedisTemplate stringRedisTemplate;
     @Autowired
     private HttpClientService httpClientService;
+    @Autowired
+    @Qualifier("defaultHttpClient")
+    private CloseableHttpClient httpClient;
     private static final String REDIS_KEY = "kefu:wechat:token";
     @Value("${wechat.siyu.openKfId:}")
     private String siyuOpenKfId;
@@ -222,7 +225,6 @@ public class WenwenControler {
                     Map<String, String> searchResult = milvusUtils.semanticSearch2(question, null, "pdf_markdown",
                             sMsgObject.getJSONObject("from").getString("userid"), "AAT孵化项目组","callWithMessageWithImg");
 
-                    CloseableHttpClient httpClient = HttpClients.createDefault();
                     HttpPost httpPost = new HttpPost(sMsgObject.getString("response_url").trim());
                     httpPost.setHeader("Content-Type", "application/json");
 
@@ -319,7 +321,6 @@ public class WenwenControler {
                 stringRedisTemplate.expire(REDIS_KEY, Duration.ofSeconds(7200));
             }
             //获取对话信息
-            CloseableHttpClient httpClient = HttpClients.createDefault();
             HttpPost httpPost = new HttpPost("https://qyapi.weixin.qq.com/cgi-bin/kf/sync_msg?access_token="+token);
             httpPost.setHeader("Content-Type", "application/json");
             JSONObject msgReq = new JSONObject();
@@ -329,8 +330,10 @@ public class WenwenControler {
                     JSONObject.toJSONString(msgReq),
                     ContentType.APPLICATION_JSON
             ));
-            CloseableHttpResponse response = httpClient.execute(httpPost);
-            String responseBody = EntityUtils.toString(response.getEntity(), "UTF-8");
+            String responseBody;
+            try (CloseableHttpResponse response = httpClient.execute(httpPost)) {
+                responseBody = EntityUtils.toString(response.getEntity(), "UTF-8");
+            }
             JSONObject responseJson = JSONObject.parseObject(responseBody);
             JSONArray msgArray = responseJson.getJSONArray("msg_list");
             if (msgArray != null && !msgArray.isEmpty()) {

@@ -106,6 +106,23 @@ public class HttpClientConfig {
         return builder.build();
     }
 
+    // 定义HttpClient用于LLM等长耗时请求（复用同一连接池，避免2s建连超时与60s读超时过短）
+    @Bean(name = "llmHttpClient")
+    public CloseableHttpClient llmHttpClient(
+            @Qualifier("httpClientConnectionManager") PoolingHttpClientConnectionManager httpClientConnectionManager) {
+        RequestConfig llmRequestConfig = RequestConfig.custom()
+                .setConnectTimeout(15000)
+                .setConnectionRequestTimeout(10000)
+                .setSocketTimeout(300000)
+                .build();
+        return HttpClientBuilder.create()
+                .setConnectionManager(httpClientConnectionManager)
+                .setConnectionManagerShared(true)
+                .setRetryHandler(new DefaultHttpRequestRetryHandler())
+                .setDefaultRequestConfig(llmRequestConfig)
+                .build();
+    }
+
     // OkHttpClient 配置 - 用于 AI 绘图等长耗时请求
     @Bean(name = "okHttpClient")
     public OkHttpClient okHttpClient() {

@@ -591,12 +591,6 @@ public class QywxService {
      * @return media_id（仅三天内有效）
      */
     public String uploadMedia(String imagePath) throws Exception {
-        String accessToken = getAccessToken();
-        String url = String.format(
-            "https://qyapi.weixin.qq.com/cgi-bin/media/upload?access_token=%s&type=image",
-            accessToken
-        );
-
         byte[] fileBytes;
         String fileName;
         File file = new File(imagePath);
@@ -615,6 +609,22 @@ public class QywxService {
             }
             fileName = resource.getFilename();
         }
+        return uploadMedia(fileBytes, fileName);
+    }
+
+    /**
+     * 上传临时素材（图片）
+     * 文档: https://developer.work.weixin.qq.com/document/path/90253
+     * @param fileBytes 图片字节内容
+     * @param fileName  文件名（用于推断MediaType）
+     * @return media_id（仅三天内有效）
+     */
+    public String uploadMedia(byte[] fileBytes, String fileName) throws Exception {
+        String accessToken = getAccessToken();
+        String url = String.format(
+            "https://qyapi.weixin.qq.com/cgi-bin/media/upload?access_token=%s&type=image",
+            accessToken
+        );
 
         // 根据文件后缀推断MediaType
         String lowerName = fileName.toLowerCase();

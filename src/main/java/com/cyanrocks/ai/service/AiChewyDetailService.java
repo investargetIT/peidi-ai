@@ -31,6 +31,8 @@ import okhttp3.*;
 import okio.BufferedSource;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -56,8 +58,15 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
     @Autowired
     private MilvusUtils milvusUtils;
 
-    @Value("${milvus.uri}")
-    private String milvusUri;
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+    @Autowired
+    @Lazy
+    private MilvusClientV2 milvusClient;
+
+    @Autowired
+    @Qualifier("okHttpClient")
+    private OkHttpClient okHttpClient;
 
     @Value("${grsai.api-key}")
     private String apiKey;
@@ -81,10 +90,7 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
     public JSONObject getChewyList(String keyword, String function, Boolean score, Boolean redFlag){
         JSONObject result = new JSONObject();
 
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
         StringBuilder filter = new StringBuilder("id > 0");
         if (StringUtils.isNotEmpty(keyword)){
             filter.append(" and productName like '%").append(keyword.replace("'", "''")).append("%'");
@@ -120,10 +126,7 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
      * `primaryFunction` values, and writes them as a JSON array to standard output.
      */
     public void test(){
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
         QueryReq queryReq = QueryReq.builder()
                 .collectionName("chewy_parse_new")
                 .filter("id > 0 ")
@@ -148,10 +151,7 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
      * "chewy_parse_new".
      */
     public void test1(){
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
         QueryReq queryReq = QueryReq.builder()
                 .collectionName("chewy_parse")
                 .filter("id > 0 ")
@@ -197,10 +197,7 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
      * Uses a fixed thread pool with up to 10 threads, waits for all tasks to complete, logs any failure, and shuts down the executor.
      */
     public void test2(){
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
         QueryReq queryReq = QueryReq.builder()
                 .collectionName("chewy_parse")
                 .filter("id > 0 ")
@@ -350,12 +347,7 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
                         .addHeader("Authorization", "Bearer " + apiKey)
                         .addHeader("Content-Type", "application/json")
                         .build();
-                OkHttpClient client = new OkHttpClient.Builder()
-                        .connectTimeout(600, TimeUnit.SECONDS)
-                        .writeTimeout(600, TimeUnit.SECONDS)
-                        .readTimeout(600, TimeUnit.SECONDS)
-                        .build();
-                try (Response response = client.newCall(request).execute()) {
+                try (Response response = okHttpClient.newCall(request).execute()) {
                     if (!response.isSuccessful()) {
                         throw new IOException("HTTP error! status: " + response.code());
                     }
@@ -375,8 +367,7 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
                                 String dataStr = line.substring(6).trim();
                                 if (!dataStr.isEmpty()) {
                                     try {
-                                        ObjectMapper objectMapper = new ObjectMapper();
-                                        JsonNode data = objectMapper.readTree(dataStr);
+                                        JsonNode data = OBJECT_MAPPER.readTree(dataStr);
                                         JsonNode results = data.path("choices");
                                         if (results.isArray()) {
                                             for (JsonNode result : results) {
@@ -397,8 +388,6 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
                 } catch (Exception e) {
                     System.err.println("Attempt " + (attempt + 1) + " failed: " + e.getMessage());
                     // 继续重试
-                } finally {
-                    client.clone();
                 }
             } catch (Exception e) {
                 System.err.println("Unexpected error on attempt " + (attempt + 1) + ": " + e.getMessage());
@@ -459,13 +448,8 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
      * @return the generated long id for the inserted record; the id is returned even if the insert fails
      */
     public Long processMilvus(String embedding, String collectionName,String input) {
-        MilvusClientV2 client = null;
         Long id = UUIDConverter.generateSafeUUIDAsLong();
         try {
-            ConnectConfig config = ConnectConfig.builder()
-                    .uri(milvusUri)
-                    .build();
-            client = new MilvusClientV2(config);
             List<JsonObject> data = new ArrayList<>();
             JsonObject jsonObject = new JsonObject();
             Gson gson = new Gson();
@@ -480,18 +464,9 @@ public class AiChewyDetailService extends ServiceImpl<AiChewyDetailMapper, AiChe
                     .data(data)
                     .build();
 
-            InsertResp insertResp = client.insert(insertReq);
+            InsertResp insertResp = milvusClient.insert(insertReq);
         } catch (Exception e){
             System.out.println("写入数据库失败" + e.getMessage());
-        }finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
         return id;
     }

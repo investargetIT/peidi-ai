@@ -28,12 +28,13 @@ import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
 
+import javax.annotation.PreDestroy;
 import javax.imageio.ImageIO;
 import java.awt.*;
 import java.awt.image.BufferedImage;
@@ -63,16 +64,55 @@ public class AiModelUtils {
     @Value("${grsai.api-key-test}")
     private String apiKeyTest;
 
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
     @Autowired
     private AiModelMapper aiModelMapper;
     @Autowired
     private ImageConverter imageConverter;
+    @Autowired
+    @Qualifier("llmHttpClient")
+    private CloseableHttpClient httpClient;
+    @Autowired
+    @Qualifier("okHttpClient")
+    private OkHttpClient okHttpClient;
+
+    private volatile OpenAIClient openAIClient;
+
+    private OpenAIClient getOpenAIClient() {
+        OpenAIClient client = this.openAIClient;
+        if (client == null) {
+            synchronized (this) {
+                client = this.openAIClient;
+                if (client == null) {
+                    client = OpenAIOkHttpClient.builder()
+                            .apiKey(DASHSCOPE_API_KEY)
+                            .baseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1")
+                            .build();
+                    this.openAIClient = client;
+                }
+            }
+        }
+        return client;
+    }
+
+    @PreDestroy
+    public void destroy() {
+        OpenAIClient client = this.openAIClient;
+        if (client != null) {
+            try {
+                client.close();
+            } catch (Exception e) {
+                System.err.println("关闭 OpenAIClient 失败: " + e.getMessage());
+            }
+        }
+    }
 
     public String getTextSentiment(String text) {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "getTextSentiment").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -155,7 +195,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "getIntelligenceWordCloud").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -238,7 +278,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "getReviewRerank").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -327,7 +367,7 @@ public class AiModelUtils {
             return null;
         }
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
                 httpPost.setHeader("Content-Type", "application/json");
@@ -401,13 +441,6 @@ public class AiModelUtils {
                 } catch (Exception e) {
                     System.out.println("execute error");
                 }
-            } catch (IOException e) {
-                System.out.println("io error");
-                try {
-                    TimeUnit.SECONDS.sleep(1);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
             } catch (Exception e) {
             }
         }
@@ -418,7 +451,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "callWithMessage").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 RequestConfig requestConfig = RequestConfig.custom()
                         .setConnectTimeout(5000)        // 连接超时：5秒
                         .setSocketTimeout(aiModel.getSocketTimeout())
@@ -520,7 +553,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "callWithMessageNoMarkdown").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 RequestConfig requestConfig = RequestConfig.custom()
                         .setConnectTimeout(5000)        // 连接超时：5秒
                         .setSocketTimeout(aiModel.getSocketTimeout())
@@ -670,12 +703,7 @@ public class AiModelUtils {
                         .addHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY)
                         .addHeader("Content-Type", "application/json")
                         .build();
-                OkHttpClient client = new OkHttpClient.Builder()
-                        .connectTimeout(600, TimeUnit.SECONDS)
-                        .writeTimeout(600, TimeUnit.SECONDS)
-                        .readTimeout(600, TimeUnit.SECONDS)
-                        .build();
-                try (Response response = client.newCall(request).execute()) {
+                try (Response response = okHttpClient.newCall(request).execute()) {
                     if (!response.isSuccessful()) {
                         throw new IOException("HTTP error! status: " + response.code());
                     }
@@ -696,8 +724,7 @@ public class AiModelUtils {
                                 System.out.println("dataStr:" + dataStr);
                                 if (!dataStr.isEmpty()) {
                                     try {
-                                        ObjectMapper objectMapper = new ObjectMapper();
-                                        JsonNode data = objectMapper.readTree(dataStr);
+                                        JsonNode data = OBJECT_MAPPER.readTree(dataStr);
                                         JsonNode results = data.path("choices");
                                         if (results.isArray()) {
                                             for (JsonNode result : results) {
@@ -717,8 +744,6 @@ public class AiModelUtils {
                 } catch (Exception e) {
                     System.err.println("Attempt " + (attempt + 1) + " failed: " + e.getMessage());
                     // 继续重试
-                } finally {
-                    client.clone();
                 }
             } catch (Exception e) {
                 System.err.println("Unexpected error on attempt " + (attempt + 1) + ": " + e.getMessage());
@@ -837,12 +862,7 @@ public class AiModelUtils {
                         .addHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY)
                         .addHeader("Content-Type", "application/json")
                         .build();
-                OkHttpClient client = new OkHttpClient.Builder()
-                        .connectTimeout(600, TimeUnit.SECONDS)
-                        .writeTimeout(600, TimeUnit.SECONDS)
-                        .readTimeout(600, TimeUnit.SECONDS)
-                        .build();
-                try (Response response = client.newCall(request).execute()) {
+                try (Response response = okHttpClient.newCall(request).execute()) {
                     if (!response.isSuccessful()) {
                         throw new IOException("HTTP error! status: " + response.code());
                     }
@@ -863,8 +883,7 @@ public class AiModelUtils {
                                 System.out.println("dataStr:" + dataStr);
                                 if (!dataStr.isEmpty()) {
                                     try {
-                                        ObjectMapper objectMapper = new ObjectMapper();
-                                        JsonNode data = objectMapper.readTree(dataStr);
+                                        JsonNode data = OBJECT_MAPPER.readTree(dataStr);
                                         JsonNode results = data.path("choices");
                                         if (results.isArray()) {
                                             for (JsonNode result : results) {
@@ -884,8 +903,6 @@ public class AiModelUtils {
                 } catch (Exception e) {
                     System.err.println("Attempt " + (attempt + 1) + " failed: " + e.getMessage());
                     // 继续重试
-                } finally {
-                    client.clone();
                 }
             } catch (Exception e) {
                 System.err.println("Unexpected error on attempt " + (attempt + 1) + ": " + e.getMessage());
@@ -915,7 +932,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "callWithGetDate").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -998,7 +1015,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "callWithRewriteQuestion").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -1083,7 +1100,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "callWithAnalysisJson").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -1166,7 +1183,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "callWithGbiQa").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -1250,7 +1267,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "gbiSqlReview").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -1334,7 +1351,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "gbiSqlRepair").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -1445,10 +1462,7 @@ public class AiModelUtils {
         long baseDelay = 2000;
         for (int i = 0; i < maxRetries; i++) {
             try {
-                OpenAIClient client = OpenAIOkHttpClient.builder()
-                        .apiKey(DASHSCOPE_API_KEY)
-                        .baseUrl("https://dashscope.aliyuncs.com/compatible-mode/v1")
-                        .build();
+                OpenAIClient client = getOpenAIClient();
                 FileCreateParams fileParams = FileCreateParams.builder()
                         .file(tempFile)
                         .purpose(FilePurpose.of("file-extract"))
@@ -1461,13 +1475,14 @@ public class AiModelUtils {
                         .addUserMessage("按要求输出")
                         .model(aiModel.getModelName())
                         .build();
-                StreamResponse<ChatCompletionChunk> streamResponse = client.chat().completions().createStreaming(chatParams);
-                streamResponse.stream().forEach(chunk -> {
-                    String content = chunk.choices().get(0).delta().content().orElse("");
-                    if (!content.isEmpty()) {
-                        fullResponse.append(content);
-                    }
-                });
+                try (StreamResponse<ChatCompletionChunk> streamResponse = client.chat().completions().createStreaming(chatParams)) {
+                    streamResponse.stream().forEach(chunk -> {
+                        String content = chunk.choices().get(0).delta().content().orElse("");
+                        if (!content.isEmpty()) {
+                            fullResponse.append(content);
+                        }
+                    });
+                }
                 return fullResponse.toString();
             } catch (Exception e) {
                 // 检查是否是 429 限流错误
@@ -1512,7 +1527,7 @@ public class AiModelUtils {
             return null;
         }
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
                 httpPost.setHeader("Content-Type", "application/json");
@@ -1586,13 +1601,6 @@ public class AiModelUtils {
                 } catch (Exception e) {
                     System.out.println("execute error");
                 }
-            } catch (IOException e) {
-                System.out.println("io error");
-                try {
-                    TimeUnit.SECONDS.sleep(1);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
             } catch (Exception e) {
             }
         }
@@ -1603,7 +1611,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "compareProductReviews").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -1708,12 +1716,7 @@ public class AiModelUtils {
                         .addHeader("Authorization", "Bearer " + apiKey)
                         .addHeader("Content-Type", "application/json")
                         .build();
-                OkHttpClient client = new OkHttpClient.Builder()
-                        .connectTimeout(600, TimeUnit.SECONDS)
-                        .writeTimeout(600, TimeUnit.SECONDS)
-                        .readTimeout(600, TimeUnit.SECONDS)
-                        .build();
-                try (Response response = client.newCall(request).execute()) {
+                try (Response response = okHttpClient.newCall(request).execute()) {
                     if (!response.isSuccessful()) {
                         throw new IOException("HTTP error! status: " + response.code());
                     }
@@ -1733,8 +1736,7 @@ public class AiModelUtils {
                                 String dataStr = line.substring(6).trim();
                                 if (!dataStr.isEmpty()) {
                                     try {
-                                        ObjectMapper objectMapper = new ObjectMapper();
-                                        JsonNode data = objectMapper.readTree(dataStr);
+                                        JsonNode data = OBJECT_MAPPER.readTree(dataStr);
                                         JsonNode results = data.path("choices");
                                         if (results.isArray()) {
                                             for (JsonNode result : results) {
@@ -1760,8 +1762,6 @@ public class AiModelUtils {
                 } catch (Exception e) {
                     System.err.println("Attempt " + (attempt + 1) + " failed: " + e.getMessage());
                     // 继续重试
-                } finally {
-                    client.clone();
                 }
             } catch (Exception e) {
                 System.err.println("Unexpected error on attempt " + (attempt + 1) + ": " + e.getMessage());
@@ -1783,7 +1783,7 @@ public class AiModelUtils {
         final int MAX_RETRIES = 3;
         AiModel aiModel = aiModelMapper.selectOne(Wrappers.<AiModel>lambdaQuery().eq(AiModel::getType, "getEvaluation").eq(AiModel::getActive, true));
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);
@@ -1880,7 +1880,7 @@ public class AiModelUtils {
             return null;
         }
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 使用兼容模式 API，请求格式与 OpenAI 一致
                 HttpPost httpPost = new HttpPost("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions");
                 httpPost.setHeader("Authorization", "Bearer " + DASHSCOPE_API_KEY);

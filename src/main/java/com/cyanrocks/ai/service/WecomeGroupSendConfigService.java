@@ -57,19 +57,6 @@ public class WecomeGroupSendConfigService {
         return wecomeGroupSendConfigMapper.selectList(queryWrapper);
     }
 
-    /**
-     * 根据daysAgo查询策略
-     * @param daysAgo 天数
-     * @return 匹配的策略列表
-     */
-    public List<WecomeGroupSendConfig> listByDaysAgo(Integer daysAgo) {
-        LambdaQueryWrapper<WecomeGroupSendConfig> queryWrapper = new LambdaQueryWrapper<>();
-        queryWrapper.eq(WecomeGroupSendConfig::getDaysAgo, daysAgo)
-                .eq(WecomeGroupSendConfig::getIsDel, 0)
-                .orderByDesc(WecomeGroupSendConfig::getCreatedAt);
-        return wecomeGroupSendConfigMapper.selectList(queryWrapper);
-    }
-
     // ==================== 增删改方法 ====================
 
     /**
@@ -119,52 +106,6 @@ public class WecomeGroupSendConfigService {
         } catch (Exception e) {
             log.error("更新群发策略失败", e);
             return null;
-        }
-    }
-
-    /**
-     * 单独更新daysAgo字段（核心字段快捷修改）
-     * @param id 配置ID
-     * @param daysAgo 天数
-     * @return 是否成功
-     */
-    public boolean updateDaysAgo(Long id, Integer daysAgo) {
-        try {
-            WecomeGroupSendConfig config = wecomeGroupSendConfigMapper.selectById(id);
-            if (config == null) {
-                return false;
-            }
-            config.setDaysAgo(daysAgo);
-            config.setUpdatedAt(LocalDateTime.now());
-            wecomeGroupSendConfigMapper.updateById(config);
-            log.info("更新daysAgo成功，id={}, daysAgo={}", id, daysAgo);
-            return true;
-        } catch (Exception e) {
-            log.error("更新daysAgo失败，id={}, daysAgo={}", id, daysAgo, e);
-            return false;
-        }
-    }
-
-    /**
-     * 单独更新图片URL
-     * @param id 配置ID
-     * @param imageUrl 图片URL
-     * @return 是否成功
-     */
-    public boolean updateImageUrl(Long id, String imageUrl) {
-        try {
-            WecomeGroupSendConfig config = wecomeGroupSendConfigMapper.selectById(id);
-            if (config == null) {
-                return false;
-            }
-            config.setImageUrl(imageUrl);
-            config.setUpdatedAt(LocalDateTime.now());
-            wecomeGroupSendConfigMapper.updateById(config);
-            log.info("更新图片URL成功，id={}, imageUrl={}", id, imageUrl);
-            return true;
-        } catch (Exception e) {
-            log.error("更新图片URL失败，id={}", id, e);
-            return false;
         }
     }
 

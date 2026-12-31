@@ -20,6 +20,11 @@ public class PdAgentHttpBuilder {
 
     private static final Logger logger = LoggerFactory.getLogger(PdAgentHttpBuilder.class);
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
+    // 共享底层连接池与 Dispatcher 线程池，通过 newBuilder() 仅覆盖超时参数，避免每次请求新建 OkHttpClient 泄漏线程与连接
+    private static final OkHttpClient BASE_CLIENT = new OkHttpClient.Builder()
+            .connectionPool(new ConnectionPool(20, 5, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
+            .build();
 
     private final PdAgentConfig config;
     private final OkHttpClient client;
@@ -33,11 +38,10 @@ public class PdAgentHttpBuilder {
     private PdAgentHttpBuilder(PdAgentConfig config) {
         this.config = config;
         this.timeoutMs = parseTimeout(config.getTimeoutMs());
-        this.client = new OkHttpClient.Builder()
+        this.client = BASE_CLIENT.newBuilder()
                 .connectTimeout(this.timeoutMs, TimeUnit.MILLISECONDS)
                 .readTimeout(this.timeoutMs, TimeUnit.MILLISECONDS)
                 .writeTimeout(this.timeoutMs, TimeUnit.MILLISECONDS)
-                .retryOnConnectionFailure(true)
                 .build();
     }
 

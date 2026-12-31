@@ -204,6 +204,23 @@ public class OssUtils {
         }
     }
 
+    /**
+     * 删除 OSS 对象（对象不存在时 OSS 也返回成功，可重复调用）。
+     *
+     * @param objectKey 对象路径
+     */
+    public void deleteFromOss(String objectKey) {
+        OSS ossClient = new OSSClientBuilder().build(ossConfig.getEndpoint(), ossConfig.getAccessKeyId(),
+                ossConfig.getAccessKeySecret());
+        try {
+            ossClient.deleteObject(ossConfig.getBucketName(), objectKey);
+        } catch (Exception e) {
+            logger.error("删除 OSS 对象失败: " + objectKey, e);
+        } finally {
+            ossClient.shutdown();
+        }
+    }
+
     public byte[] downloadFromOss(String objectKey) {
         OSS ossClient = new OSSClientBuilder().build(ossConfig.getEndpoint(), ossConfig.getAccessKeyId(),
                 ossConfig.getAccessKeySecret());

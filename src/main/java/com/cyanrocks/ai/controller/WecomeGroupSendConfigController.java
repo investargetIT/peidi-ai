@@ -39,7 +39,7 @@ public class WecomeGroupSendConfigController {
 
     /**
      * 上传群发图片
-     * 上传图片到OSS，返回图片URL，前端拿到URL后可调用 update/image 接口存储到策略配置
+     * 上传图片到OSS，返回图片URL，前端拿到URL后通过 /add 或 /update 接口的 imageUrl 字段存储到策略配置
      */
     @PostMapping("/upload/image")
     @ApiOperation(value = "上传群发图片")
@@ -90,58 +90,6 @@ public class WecomeGroupSendConfigController {
         }
     }
 
-    /**
-     * 查询所有已启用的策略（enabled=1）
-     * 定时任务实际执行的策略列表
-     */
-    @GetMapping("/list/enabled")
-    @ApiOperation(value = "查询所有已启用的策略")
-    public GenericResponse<List<WecomeGroupSendConfig>> listEnabled() {
-        try {
-            List<WecomeGroupSendConfig> configs = wecomeGroupSendConfigService.listEnabled();
-            return GenericResponse.success(configs);
-        } catch (Exception e) {
-            log.error("查询已启用策略失败", e);
-            return GenericResponse.error("查询失败: " + e.getMessage(), (List<WecomeGroupSendConfig>) null);
-        }
-    }
-
-    /**
-     * 根据ID查询策略详情
-     */
-    @GetMapping("/detail/{id}")
-    @ApiOperation(value = "根据ID查询策略详情")
-    public GenericResponse<WecomeGroupSendConfig> getById(@PathVariable Long id) {
-        try {
-            WecomeGroupSendConfig config = wecomeGroupSendConfigService.getById(id);
-            if (config == null) {
-                return GenericResponse.error("策略不存在", (WecomeGroupSendConfig) null);
-            }
-            return GenericResponse.success(config);
-        } catch (Exception e) {
-            log.error("查询群发策略详情失败，id={}", id, e);
-            return GenericResponse.error("查询失败: " + e.getMessage(), (WecomeGroupSendConfig) null);
-        }
-    }
-
-    /**
-     * 根据daysAgo查询策略列表
-     */
-    @GetMapping("/listByDaysAgo")
-    @ApiOperation(value = "根据daysAgo查询策略列表")
-    public GenericResponse<List<WecomeGroupSendConfig>> listByDaysAgo(@RequestParam Integer daysAgo) {
-        try {
-            if (daysAgo == null || daysAgo < 0) {
-                return GenericResponse.error("daysAgo必须为非负整数", (List<WecomeGroupSendConfig>) null);
-            }
-            List<WecomeGroupSendConfig> configs = wecomeGroupSendConfigService.listByDaysAgo(daysAgo);
-            return GenericResponse.success(configs);
-        } catch (Exception e) {
-            log.error("根据daysAgo查询群发策略失败，daysAgo={}", daysAgo, e);
-            return GenericResponse.error("查询失败: " + e.getMessage(), (List<WecomeGroupSendConfig>) null);
-        }
-    }
-
     // ==================== 新增接口 ====================
 
     /**
@@ -161,6 +109,9 @@ public class WecomeGroupSendConfigController {
             // 核心字段校验
             if (config.getDaysAgo() == null || config.getDaysAgo() < 0) {
                 return GenericResponse.error("核心字段daysAgo必须为非负整数", (WecomeGroupSendConfig) null);
+            }
+            if (config.getTagFilter() != null && config.getTagFilter().length() > 100) {
+                return GenericResponse.error("标签过滤(tagFilter)长度不能超过100", (WecomeGroupSendConfig) null);
             }
 
             WecomeGroupSendConfig result = wecomeGroupSendConfigService.insert(config);
@@ -199,6 +150,9 @@ public class WecomeGroupSendConfigController {
             if (config.getDaysAgo() != null && config.getDaysAgo() < 0) {
                 return GenericResponse.error("核心字段daysAgo必须为非负整数", (WecomeGroupSendConfig) null);
             }
+            if (config.getTagFilter() != null && config.getTagFilter().length() > 100) {
+                return GenericResponse.error("标签过滤(tagFilter)长度不能超过100", (WecomeGroupSendConfig) null);
+            }
 
             WecomeGroupSendConfig result = wecomeGroupSendConfigService.update(config);
             if (result != null) {
@@ -211,104 +165,6 @@ public class WecomeGroupSendConfigController {
         }
     }
 
-    /**
-     * 单独更新daysAgo字段（核心字段快捷修改）
-     * 用于快速调整群发触发天数
-     */
-    @PostMapping("/update/daysAgo")
-    @ApiOperation(value = "单独更新daysAgo字段（核心字段）")
-    public GenericResponse<Map<String, Object>> updateDaysAgo(@RequestParam Long id, @RequestParam Integer daysAgo) {
-        try {
-            if (id == null) {
-                return GenericResponse.error("策略ID不能为空", (Map<String, Object>) null);
-            }
-            if (daysAgo == null || daysAgo < 0) {
-                return GenericResponse.error("daysAgo必须为非负整数", (Map<String, Object>) null);
-            }
-
-            boolean success = wecomeGroupSendConfigService.updateDaysAgo(id, daysAgo);
-            Map<String, Object> result = new HashMap<>();
-            result.put("id", id);
-            result.put("daysAgo", daysAgo);
-            result.put("success", success);
-            if (success) {
-                result.put("message", "daysAgo已更新，下次定时任务执行时生效");
-                return GenericResponse.success(result);
-            }
-            return GenericResponse.error("更新失败，策略不存在", result);
-        } catch (Exception e) {
-            log.error("更新daysAgo失败，id={}, daysAgo={}", id, daysAgo, e);
-            return GenericResponse.error("更新失败: " + e.getMessage(), (Map<String, Object>) null);
-        }
-    }
-
-    /**
-     * 更新图片URL（上传图片后，将返回的imageUrl存储到策略配置）
-     */
-    @PostMapping("/update/image")
-    @ApiOperation(value = "更新图片URL")
-    public GenericResponse<Map<String, Object>> updateImageUrl(@RequestParam Long id, @RequestParam String imageUrl) {
-        try {
-            if (id == null) {
-                return GenericResponse.error("策略ID不能为空", (Map<String, Object>) null);
-            }
-            if (StringUtils.isBlank(imageUrl)) {
-                return GenericResponse.error("图片URL不能为空", (Map<String, Object>) null);
-            }
-
-            boolean success = wecomeGroupSendConfigService.updateImageUrl(id, imageUrl);
-            Map<String, Object> result = new HashMap<>();
-            result.put("id", id);
-            result.put("imageUrl", imageUrl);
-            result.put("success", success);
-            if (success) {
-                result.put("message", "图片已更新");
-                return GenericResponse.success(result);
-            }
-            return GenericResponse.error("更新失败，策略不存在", result);
-        } catch (Exception e) {
-            log.error("更新图片URL失败，id={}", id, e);
-            return GenericResponse.error("更新失败: " + e.getMessage(), (Map<String, Object>) null);
-        }
-    }
-
-    /**
-     * 启用/禁用策略
-     */
-    @PostMapping("/update/enabled")
-    @ApiOperation(value = "启用/禁用策略")
-    public GenericResponse<Map<String, Object>> updateEnabled(@RequestParam Long id, @RequestParam Integer enabled) {
-        try {
-            if (id == null) {
-                return GenericResponse.error("策略ID不能为空", (Map<String, Object>) null);
-            }
-            if (enabled != 0 && enabled != 1) {
-                return GenericResponse.error("enabled必须为0或1", (Map<String, Object>) null);
-            }
-
-            WecomeGroupSendConfig config = wecomeGroupSendConfigService.getById(id);
-            if (config == null) {
-                return GenericResponse.error("策略不存在", (Map<String, Object>) null);
-            }
-
-            config.setEnabled(enabled);
-            boolean success = wecomeGroupSendConfigService.update(config) != null;
-
-            Map<String, Object> result = new HashMap<>();
-            result.put("id", id);
-            result.put("enabled", enabled);
-            result.put("success", success);
-            if (success) {
-                result.put("message", enabled == 1 ? "策略已启用" : "策略已禁用");
-                return GenericResponse.success(result);
-            }
-            return GenericResponse.error("更新失败", result);
-        } catch (Exception e) {
-            log.error("更新enabled失败，id={}, enabled={}", id, enabled, e);
-            return GenericResponse.error("更新失败: " + e.getMessage(), (Map<String, Object>) null);
-        }
-    }
-
     // ==================== 删除接口 ====================
 
     /**
@@ -317,19 +173,16 @@ public class WecomeGroupSendConfigController {
      */
     @PostMapping("/delete/{id}")
     @ApiOperation(value = "删除群发策略（逻辑删除）")
-    public GenericResponse<Map<String, Object>> delete(@PathVariable Long id) {
+    public GenericResponse<Boolean> delete(@PathVariable Long id) {
         try {
             boolean success = wecomeGroupSendConfigService.deleteById(id);
-            Map<String, Object> result = new HashMap<>();
-            result.put("id", id);
-            result.put("success", success);
             if (success) {
-                return GenericResponse.success(result);
+                return GenericResponse.success(true);
             }
-            return GenericResponse.error("删除失败，策略不存在", result);
+            return GenericResponse.error("删除失败，策略不存在", false);
         } catch (Exception e) {
             log.error("删除群发策略失败，id={}", id, e);
-            return GenericResponse.error("删除失败: " + e.getMessage(), (Map<String, Object>) null);
+            return GenericResponse.error("删除失败: " + e.getMessage(), false);
         }
     }
 }
