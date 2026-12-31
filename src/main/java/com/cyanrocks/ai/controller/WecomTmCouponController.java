@@ -3,7 +3,6 @@ package com.cyanrocks.ai.controller;
 import com.cyanrocks.ai.dao.entity.WecomTmCoupon;
 import com.cyanrocks.ai.service.WecomTmCouponService;
 import com.cyanrocks.ai.vo.WecomTmCouponDetailVO;
-import com.cyanrocks.ai.vo.WecomTmCouponStockVO;
 import com.cyanrocks.ai.vo.WecomTmCouponUsageVO;
 import com.cyanrocks.ai.vo.request.WecomTmCouponIssueReq;
 import com.cyanrocks.ai.vo.response.GenericResponse;
@@ -100,21 +99,6 @@ public class WecomTmCouponController {
         } catch (Exception e) {
             log.error("查询券使用方法失败", e);
             return GenericResponse.error("查询失败: " + e.getMessage(), (List<WecomTmCouponUsageVO>) null);
-        }
-    }
-
-    /**
-     * 查询券剩余库存（按券ID分组统计未发放数量）
-     */
-    @GetMapping("/stock")
-    @ApiOperation(value = "查询券剩余库存（按券ID分组统计未发放数量）")
-    public GenericResponse<List<WecomTmCouponStockVO>> listStock() {
-        try {
-            List<WecomTmCouponStockVO> result = wecomTmCouponService.listStock();
-            return GenericResponse.success(result);
-        } catch (Exception e) {
-            log.error("查询券剩余库存失败", e);
-            return GenericResponse.error("查询失败: " + e.getMessage(), (List<WecomTmCouponStockVO>) null);
         }
     }
 

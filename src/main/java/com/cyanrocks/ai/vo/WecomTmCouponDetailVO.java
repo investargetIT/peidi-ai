@@ -14,6 +14,9 @@ import java.time.LocalDateTime;
 @ApiModel(description = "天猫消费券详情VO")
 public class WecomTmCouponDetailVO {
 
+    @ApiModelProperty(value = "券名称")
+    private String couponName;
+
     @ApiModelProperty(value = "推广方式")
     private String promotionType;
 

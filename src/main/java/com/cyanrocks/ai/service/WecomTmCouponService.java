@@ -6,7 +6,6 @@ import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.cyanrocks.ai.dao.entity.WecomTmCoupon;
 import com.cyanrocks.ai.dao.mapper.WecomTmCouponMapper;
 import com.cyanrocks.ai.vo.WecomTmCouponDetailVO;
-import com.cyanrocks.ai.vo.WecomTmCouponStockVO;
 import com.cyanrocks.ai.vo.WecomTmCouponUsageVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -80,21 +79,6 @@ public class WecomTmCouponService {
     }
 
     /**
-     * 按券ID分组统计剩余未发放数量
-     * @return 券ID及剩余库存列表
-     */
-    public List<WecomTmCouponStockVO> listStock() {
-        try {
-            List<WecomTmCouponStockVO> list = wecomTmCouponMapper.selectStockList();
-            log.info("查询券剩余库存成功，条数={}", list == null ? 0 : list.size());
-            return list;
-        } catch (Exception e) {
-            log.error("查询券剩余库存失败", e);
-            return java.util.Collections.emptyList();
-        }
-    }
-
-    /**
      * 发放消费券：锁定该券ID下未发放(is_issued=0)的数据，并置为已发放(is_issued=1)
      * @param couponId 券ID（业务编号）
      * @param count    发放数量
@@ -149,6 +133,7 @@ public class WecomTmCouponService {
      */
     private WecomTmCouponDetailVO toDetailVO(WecomTmCoupon coupon) {
         WecomTmCouponDetailVO vo = new WecomTmCouponDetailVO();
+        vo.setCouponName(coupon.getCouponName());
         vo.setPromotionType(coupon.getPromotionType());
         vo.setCouponUsage(coupon.getCouponUsage());
         vo.setStartTime(coupon.getStartTime());
