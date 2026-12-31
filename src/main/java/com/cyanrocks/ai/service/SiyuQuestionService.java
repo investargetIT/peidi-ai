@@ -15,7 +15,6 @@ import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 import okhttp3.MediaType;
 import okhttp3.MultipartBody;
@@ -23,9 +22,8 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
-import org.apache.http.impl.client.HttpClients;
-import org.apache.http.util.EntityUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -69,6 +67,12 @@ public class SiyuQuestionService {
     private StringRedisTemplate stringRedisTemplate;
     @Autowired
     private HttpClientService httpClientService;
+    @Autowired
+    @Qualifier("defaultHttpClient")
+    private CloseableHttpClient httpClient;
+    @Autowired
+    @Qualifier("okHttpClientShort")
+    private OkHttpClient okHttpClient;
 
     /**
      * 异步消息回复答案
@@ -197,8 +201,6 @@ public class SiyuQuestionService {
                 System.err.println("获取access_token失败");
                 return;
             }
-
-            CloseableHttpClient httpClient = HttpClients.createDefault();
 
             // 判断是否有有效的 welcome_code
             if (StringUtils.isNotEmpty(welcomeCode)) {
@@ -338,7 +340,7 @@ public class SiyuQuestionService {
             }
 
             // 调用 sync_msg 接口获取对话信息
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            {
                 HttpPost httpPost = new HttpPost("https://qyapi.weixin.qq.com/cgi-bin/kf/sync_msg?access_token=" + accessToken);
                 httpPost.setHeader("Content-Type", "application/json");
 
@@ -569,8 +571,6 @@ public class SiyuQuestionService {
                 return;
             }
 
-            CloseableHttpClient httpClient = HttpClients.createDefault();
-
             // 1. 先发送文本消息
             HttpPost textPost = new HttpPost("https://qyapi.weixin.qq.com/cgi-bin/kf/send_msg?access_token=" + accessToken);
             textPost.setHeader("Content-Type", "application/json");
@@ -687,7 +687,6 @@ public class SiyuQuestionService {
             // 上传图片到微信获取 media_id
             String uploadUrl = "https://qyapi.weixin.qq.com/cgi-bin/media/upload?access_token=" + accessToken + "&type=image";
 
-            OkHttpClient okHttpClient = new OkHttpClient();
             RequestBody requestBody = new MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
                     .addFormDataPart("media", "thumb.png",

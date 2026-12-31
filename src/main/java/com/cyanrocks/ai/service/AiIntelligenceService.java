@@ -36,6 +36,7 @@ import io.milvus.v2.service.vector.response.QueryResp;
 import io.milvus.v2.service.vector.response.SearchResp;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -65,8 +66,9 @@ public class AiIntelligenceService extends ServiceImpl<AiIntelligenceProductMapp
     @Autowired
     private EmbeddingResourceManager embeddingResourceManager;
 
-    @Value("${milvus.uri}")
-    private String milvusUri;
+    @Autowired
+    @Lazy
+    private MilvusClientV2 milvusClient;
 
     private static final String REDIS_KEY = "intelligence:wordCloud:";
 
@@ -136,19 +138,14 @@ public class AiIntelligenceService extends ServiceImpl<AiIntelligenceProductMapp
     public List<RedditMilvus> question(String question, String collectionName) {
         //纯向量
         List<RedditMilvus> result = new ArrayList<>();
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
         try {
-            client = new MilvusClientV2(config);
             AiEnum topK = aiEnumMapper.selectOne(Wrappers.<AiEnum>lambdaQuery()
                     .eq(AiEnum::getType, "redditTopK"));
             AiEnum redditScore = aiEnumMapper.selectOne(Wrappers.<AiEnum>lambdaQuery()
                     .eq(AiEnum::getType, "redditScore"));
             Map<String, Object> searchParams = new HashMap<>();
             searchParams.put("nprobe", 10);
-            SearchResp searchResp = client.search(io.milvus.v2.service.vector.request.SearchReq.builder()
+            SearchResp searchResp = milvusClient.search(io.milvus.v2.service.vector.request.SearchReq.builder()
                     .collectionName(collectionName)
                     .data(Collections.singletonList(new FloatVec(embeddingResourceManager.embedText(question))))
                     .annsField("vector")
@@ -178,15 +175,6 @@ public class AiIntelligenceService extends ServiceImpl<AiIntelligenceProductMapp
             }
         }catch (Exception e){
             System.out.println("查询向量数据库失败" + e.getMessage());
-        }finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
 
         return result;
@@ -198,10 +186,7 @@ public class AiIntelligenceService extends ServiceImpl<AiIntelligenceProductMapp
     }
 
     public void test() throws Exception {
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
         Boolean response = client.hasCollection(
                 HasCollectionReq.builder()
                         .collectionName("reddit")

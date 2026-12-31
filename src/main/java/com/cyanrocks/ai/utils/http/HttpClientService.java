@@ -12,7 +12,6 @@ import org.apache.http.client.protocol.HttpClientContext;
 import org.apache.http.client.utils.URIBuilder;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -72,18 +71,15 @@ public class HttpClientService {
      * @throws RuntimeException if an I/O or other error occurs while downloading (wrapped with message "Download failed")
      */
     public byte[] doGetBytes(String url, Map<String, String> headers) {
-        // 使用 HttpClient 直接读取 InputStream → byte[]
-        try (CloseableHttpClient client = HttpClients.createDefault()) {
-            HttpGet request = new HttpGet(url);
-            if (headers != null) {
-                headers.forEach(request::addHeader);
-            }
-
-            try (CloseableHttpResponse response = client.execute(request)) {
-                HttpEntity entity = response.getEntity();
-                if (entity != null) {
-                    return EntityUtils.toByteArray(entity); // 直接返回 byte[]
-                }
+        // 复用共享连接池并确保 CloseableHttpResponse 及时关闭
+        HttpGet request = new HttpGet(url);
+        if (headers != null) {
+            headers.forEach(request::addHeader);
+        }
+        try (CloseableHttpResponse response = httpClient.execute(request)) {
+            HttpEntity entity = response.getEntity();
+            if (entity != null) {
+                return EntityUtils.toByteArray(entity); // 直接返回 byte[]
             }
         } catch (Exception e) {
             throw new RuntimeException("Download failed", e);
@@ -129,9 +125,8 @@ public class HttpClientService {
         HttpResponseContent responseContent = new HttpResponseContent();
         CloseableHttpClient executeClient;
         executeClient = httpClient;
-        try {
-            long startPoint = System.currentTimeMillis();
-            CloseableHttpResponse response = executeClient.execute(request, context);
+        long startPoint = System.currentTimeMillis();
+        try (CloseableHttpResponse response = executeClient.execute(request, context)) {
             logger.info("请求url =【{}】, 请求headers =【{}】, 请求耗时 = 【{} ms】", request.getURI(), request.getAllHeaders(),
                 System.currentTimeMillis() - startPoint);
             HttpEntity responseEntity = response.getEntity();
@@ -199,9 +194,7 @@ public class HttpClientService {
 
     private HttpResponseContent execute(HttpRequestBase request, HttpClientContext localContext) {
 
-        CloseableHttpResponse response = null;
-        try {
-            response = httpClient.execute(request, localContext);
+        try (CloseableHttpResponse response = httpClient.execute(request, localContext)) {
             HttpEntity responseEntity = response.getEntity();
             HttpResponseContent content = new HttpResponseContent();
             content.setStatusCode(response.getStatusLine().getStatusCode());

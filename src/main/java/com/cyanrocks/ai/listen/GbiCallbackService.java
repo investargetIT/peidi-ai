@@ -16,6 +16,7 @@ import io.milvus.v2.service.vector.request.InsertReq;
 import io.milvus.v2.service.vector.response.InsertResp;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -32,8 +33,9 @@ public class GbiCallbackService implements OpenDingTalkCallbackListener<CardCall
     private AiQueryHistoryMapper aiQueryHistoryMapper;
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
-    @Value("${milvus.uri}")
-    private String milvusUri;
+    @Autowired
+    @Lazy
+    private MilvusClientV2 milvusClient;
     @Autowired
     private EmbeddingResourceManager embeddingResourceManager;
     @Autowired
@@ -105,13 +107,8 @@ public class GbiCallbackService implements OpenDingTalkCallbackListener<CardCall
      * @return the generated numeric id for the inserted Milvus record (returned even if the insert operation fails)
      */
     public Long processMilvus(AiQueryHistory queryHistory, String collectionName) {
-        MilvusClientV2 client = null;
         Long id = UUIDConverter.generateSafeUUIDAsLong();
         try {
-            ConnectConfig config = ConnectConfig.builder()
-                    .uri(milvusUri)
-                    .build();
-            client = new MilvusClientV2(config);
             List<JsonObject> data = new ArrayList<>();
             JsonObject jsonObject = new JsonObject();
             Gson gson = new Gson();
@@ -129,18 +126,9 @@ public class GbiCallbackService implements OpenDingTalkCallbackListener<CardCall
                     .data(data)
                     .build();
 
-            InsertResp insertResp = client.insert(insertReq);
+            InsertResp insertResp = milvusClient.insert(insertReq);
         } catch (Exception e){
             System.out.println("写入数据库失败" + e.getMessage());
-        }finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
         return id;
     }

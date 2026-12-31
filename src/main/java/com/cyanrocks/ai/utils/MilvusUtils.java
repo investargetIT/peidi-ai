@@ -21,6 +21,7 @@ import io.milvus.v2.service.vector.request.data.FloatVec;
 import io.milvus.v2.service.vector.response.*;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.multipart.MultipartFile;
@@ -59,8 +60,9 @@ public class MilvusUtils {
     @Autowired
     private RerankManager rerankManager;
 
-    @Value("${milvus.uri}")
-    private String milvusUri;
+    @Autowired
+    @Lazy
+    private MilvusClientV2 milvusClient;
 
     /** 送入 rerank 的单个文档最大长度(字符)，控制 token 消耗与延迟 */
     private static final int MAX_RERANK_DOC_LENGTH = 1000;
@@ -69,14 +71,8 @@ public class MilvusUtils {
     public void processFileData(List<AiMilvusPdfMarkdown> inputList, String collectionName) throws Exception {
         // 2. 生成向量
         generatePdfReportVectors(inputList);
-        MilvusClientV2 client = null;
         try {
-            // 3. 连接Milvus
-
-            ConnectConfig config = ConnectConfig.builder()
-                    .uri(milvusUri)
-                    .build();
-            client = new MilvusClientV2(config);
+            MilvusClientV2 client = this.milvusClient;
             // 6. 创建集合
             createCollectionIfNotExists(client, collectionName);
 
@@ -98,157 +94,111 @@ public class MilvusUtils {
         } catch (Exception e) {
             System.out.println("写入数据库失败" + e.getMessage());
             throw new BusinessException(500, "写入数据库失败");
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
     }
 
     public void processGbiTable(GbiMilvus gbiMilvus, String collectionName) {
         // 2. 生成向量
-        MilvusClientV2 client = null;
-        try {
-            // 3. 连接Milvus
+        MilvusClientV2 client = this.milvusClient;
+        // 6. 创建集合
+        createCollectionIfNotExists(client, collectionName);
 
-            ConnectConfig config = ConnectConfig.builder()
-                    .uri(milvusUri)
-                    .build();
-            client = new MilvusClientV2(config);
-            // 6. 创建集合
-            createCollectionIfNotExists(client, collectionName);
-
-            // 2. 检查集合是否存在
-            Boolean hasCollection = client.hasCollection(
-                    HasCollectionReq.builder()
-                            .collectionName(collectionName)
-                            .build());
-            if (!hasCollection) {
-                throw new BusinessException(500, "集合不存在: " + collectionName);
-            }
-
-            // 3. 加载集合
-            Boolean loadState = client.getLoadState(
-                    GetLoadStateReq.builder()
-                            .collectionName(collectionName)
-                            .build()
-            );
-
-            if (loadState) {
-                List<JsonObject> data = new ArrayList<>();
-                JsonObject jsonObject = new JsonObject();
-                Long id = UUIDConverter.generateSafeUUIDAsLong();
-                jsonObject.addProperty("id", id);
-                jsonObject.addProperty("field", gbiMilvus.getField());
-                jsonObject.addProperty("tableName", gbiMilvus.getTableName());
-                Gson gson = new Gson();
-                jsonObject.add("vector", gson.toJsonTree(embeddingResourceManager.embedText(gbiMilvus.getField())));
-                jsonObject.addProperty("searchSql", gbiMilvus.getSearchSql());
-                data.add(jsonObject);
-                InsertReq insertReq = InsertReq.builder()
+        // 2. 检查集合是否存在
+        Boolean hasCollection = client.hasCollection(
+                HasCollectionReq.builder()
                         .collectionName(collectionName)
-                        .data(data)
-                        .build();
-                InsertResp insertResp = client.insert(insertReq);
-                if (insertResp.getInsertCnt() > 0) {
-                    AiGbiTable gbiTable = new AiGbiTable();
-                    gbiTable.setMilvusId(id.toString());
-                    gbiTable.setTableName(gbiMilvus.getTableName());
-                    gbiTable.setField(gbiMilvus.getField());
-                    gbiTable.setSearchSql(gbiMilvus.getSearchSql());
-                    gbiTable.setMetedate(gbiMilvus.getMetedate());
-                    gbiTable.setCreateAt(LocalDateTime.now());
-                    aiGbiTableMapper.insert(gbiTable);
-                }
+                        .build());
+        if (!hasCollection) {
+            throw new BusinessException(500, "集合不存在: " + collectionName);
+        }
 
+        // 3. 加载集合
+        Boolean loadState = client.getLoadState(
+                GetLoadStateReq.builder()
+                        .collectionName(collectionName)
+                        .build()
+        );
+
+        if (loadState) {
+            List<JsonObject> data = new ArrayList<>();
+            JsonObject jsonObject = new JsonObject();
+            Long id = UUIDConverter.generateSafeUUIDAsLong();
+            jsonObject.addProperty("id", id);
+            jsonObject.addProperty("field", gbiMilvus.getField());
+            jsonObject.addProperty("tableName", gbiMilvus.getTableName());
+            Gson gson = new Gson();
+            jsonObject.add("vector", gson.toJsonTree(embeddingResourceManager.embedText(gbiMilvus.getField())));
+            jsonObject.addProperty("searchSql", gbiMilvus.getSearchSql());
+            data.add(jsonObject);
+            InsertReq insertReq = InsertReq.builder()
+                    .collectionName(collectionName)
+                    .data(data)
+                    .build();
+            InsertResp insertResp = client.insert(insertReq);
+            if (insertResp.getInsertCnt() > 0) {
+                AiGbiTable gbiTable = new AiGbiTable();
+                gbiTable.setMilvusId(id.toString());
+                gbiTable.setTableName(gbiMilvus.getTableName());
+                gbiTable.setField(gbiMilvus.getField());
+                gbiTable.setSearchSql(gbiMilvus.getSearchSql());
+                gbiTable.setMetedate(gbiMilvus.getMetedate());
+                gbiTable.setCreateAt(LocalDateTime.now());
+                aiGbiTableMapper.insert(gbiTable);
             }
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
+
         }
     }
 
     public void processGbiExplain(GbiMilvus gbiMilvus, String collectionName) {
         // 2. 生成向量
-        MilvusClientV2 client = null;
-        try {
-            // 3. 连接Milvus
+        MilvusClientV2 client = this.milvusClient;
+        // 6. 创建集合
+        createCollectionIfNotExists(client, collectionName);
 
-            ConnectConfig config = ConnectConfig.builder()
-                    .uri(milvusUri)
-                    .build();
-            client = new MilvusClientV2(config);
-            // 6. 创建集合
-            createCollectionIfNotExists(client, collectionName);
-
-            // 2. 检查集合是否存在
-            Boolean hasCollection = client.hasCollection(
-                    HasCollectionReq.builder()
-                            .collectionName(collectionName)
-                            .build());
-            if (!hasCollection) {
-                throw new BusinessException(500, "集合不存在: " + collectionName);
-            }
-
-            // 3. 加载集合
-            Boolean loadState = client.getLoadState(
-                    GetLoadStateReq.builder()
-                            .collectionName(collectionName)
-                            .build()
-            );
-
-            if (loadState) {
-                List<JsonObject> data = new ArrayList<>();
-                JsonObject jsonObject = new JsonObject();
-                Long id = UUIDConverter.generateSafeUUIDAsLong();
-                jsonObject.addProperty("id", id);
-                jsonObject.addProperty("gbiExplain", gbiMilvus.getGbiExplain());
-                jsonObject.addProperty("explainType", gbiMilvus.getExplainType());
-                Gson gson = new Gson();
-                jsonObject.add("vector", gson.toJsonTree(embeddingResourceManager.embedText(gbiMilvus.getGbiExplain())));
-                data.add(jsonObject);
-                InsertReq insertReq = InsertReq.builder()
+        // 2. 检查集合是否存在
+        Boolean hasCollection = client.hasCollection(
+                HasCollectionReq.builder()
                         .collectionName(collectionName)
-                        .data(data)
-                        .build();
-                InsertResp insertResp = client.insert(insertReq);
-                if (insertResp.getInsertCnt() > 0) {
-                    AiGbiExplain gbiExplain = new AiGbiExplain();
-                    gbiExplain.setMilvusId(id.toString());
-                    gbiExplain.setGbiExplain(gbiMilvus.getGbiExplain());
-                    gbiExplain.setExplainType(gbiMilvus.getExplainType());
-                    gbiExplain.setCreateAt(LocalDateTime.now());
-                    aiGbiExplainMapper.insert(gbiExplain);
-                }
-            }
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
+                        .build());
+        if (!hasCollection) {
+            throw new BusinessException(500, "集合不存在: " + collectionName);
+        }
+
+        // 3. 加载集合
+        Boolean loadState = client.getLoadState(
+                GetLoadStateReq.builder()
+                        .collectionName(collectionName)
+                        .build()
+        );
+
+        if (loadState) {
+            List<JsonObject> data = new ArrayList<>();
+            JsonObject jsonObject = new JsonObject();
+            Long id = UUIDConverter.generateSafeUUIDAsLong();
+            jsonObject.addProperty("id", id);
+            jsonObject.addProperty("gbiExplain", gbiMilvus.getGbiExplain());
+            jsonObject.addProperty("explainType", gbiMilvus.getExplainType());
+            Gson gson = new Gson();
+            jsonObject.add("vector", gson.toJsonTree(embeddingResourceManager.embedText(gbiMilvus.getGbiExplain())));
+            data.add(jsonObject);
+            InsertReq insertReq = InsertReq.builder()
+                    .collectionName(collectionName)
+                    .data(data)
+                    .build();
+            InsertResp insertResp = client.insert(insertReq);
+            if (insertResp.getInsertCnt() > 0) {
+                AiGbiExplain gbiExplain = new AiGbiExplain();
+                gbiExplain.setMilvusId(id.toString());
+                gbiExplain.setGbiExplain(gbiMilvus.getGbiExplain());
+                gbiExplain.setExplainType(gbiMilvus.getExplainType());
+                gbiExplain.setCreateAt(LocalDateTime.now());
+                aiGbiExplainMapper.insert(gbiExplain);
             }
         }
     }
 
     public void test() {
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
 //        QueryReq queryReq = QueryReq.builder()
 //                .collectionName("pdf_markdown")
 //                .filter("id > 0 ")
@@ -278,12 +228,8 @@ public class MilvusUtils {
     }
 
     public boolean updateMilvusPdfMarkdownById(AiMilvusPdfMarkdown req, String collection) {
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
-        try {
-            client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
+        {
             QueryReq queryReq = QueryReq.builder()
                     .collectionName(collection)
                     .filter("id == " + Long.valueOf(req.getMilvusId()))
@@ -367,24 +313,12 @@ public class MilvusUtils {
                     .build();
             UpsertResp upsertResp = client.upsert(updateReq);
             return upsertResp.getUpsertCnt() > 0;
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
     }
 
     public boolean updateGbiTableById(AiGbiTable req, String collection) {
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
-        try {
-            client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
+        {
             QueryReq queryReq = QueryReq.builder()
                     .collectionName(collection)
                     .filter("id == " + Long.valueOf(req.getMilvusId()))
@@ -420,24 +354,12 @@ public class MilvusUtils {
             UpsertResp upsertResp = client.upsert(updateReq);
 
             return upsertResp.getUpsertCnt() > 0;
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
     }
 
     public boolean updateGbiExpainById(AiGbiExplain req, String collection) {
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
-        try {
-            client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
+        {
             QueryReq queryReq = QueryReq.builder()
                     .collectionName(collection)
                     .filter("id == " + Long.valueOf(req.getMilvusId()))
@@ -466,39 +388,17 @@ public class MilvusUtils {
                     .build();
             UpsertResp upsertResp = client.upsert(updateReq);
             return upsertResp.getUpsertCnt() > 0;
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
     }
 
     public boolean deleteMilvusById(String milvusId, String collection) {
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
+        MilvusClientV2 client = this.milvusClient;
+        DeleteReq deleteReq = DeleteReq.builder()
+                .collectionName(collection)
+                .ids(Collections.singletonList(Long.valueOf(milvusId)))
                 .build();
-        MilvusClientV2 client = null;
-        try {
-            client = new MilvusClientV2(config);
-            DeleteReq deleteReq = DeleteReq.builder()
-                    .collectionName(collection)
-                    .ids(Collections.singletonList(Long.valueOf(milvusId)))
-                    .build();
-            DeleteResp deleteResp = client.delete(deleteReq);
-            return deleteResp.getDeleteCnt() > 0;
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
-        }
+        DeleteResp deleteResp = client.delete(deleteReq);
+        return deleteResp.getDeleteCnt() > 0;
     }
 
     //纯向量查询
@@ -509,12 +409,8 @@ public class MilvusUtils {
         //纯向量
         Map<String, String> result = new HashMap<>();
         boolean hasReturn = false;
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
-        try {
-            client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
+        {
             //如果问题包含”检测报告“和"到期日",则提取到期日并且进行标量查询
             if (question.contains("检测报告") && question.contains("到期")) {
                 String reportDate = aiModelUtils.callWithGetDate(question);
@@ -787,21 +683,7 @@ public class MilvusUtils {
             aiQueryHistory.setSource("问问");
             aiQueryHistoryMapper.insert(aiQueryHistory);
             result.put("id", aiQueryHistory.getId().toString());
-            try {
-                client.close();
-            } catch (Exception e) {
-                // 记录关闭异常，但不抛出
-                System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-            }
             return result;
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
     }
 
@@ -816,12 +698,8 @@ public class MilvusUtils {
         //纯向量
         Map<String, String> result = new HashMap<>();
         boolean hasReturn = false;
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
-        try {
-            client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
+        {
             if (!hasReturn) {
                 //  向量化问题,加上新问题
                 List<AiQueryHistory> historyList = aiQueryHistoryMapper.selectPage(new Page<>(1, 1), Wrappers.<AiQueryHistory>lambdaQuery()
@@ -947,21 +825,7 @@ public class MilvusUtils {
             aiQueryHistory.setSource("问问");
             aiQueryHistoryMapper.insert(aiQueryHistory);
             result.put("id", aiQueryHistory.getId().toString());
-            try {
-                client.close();
-            } catch (Exception e) {
-                // 记录关闭异常，但不抛出
-                System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-            }
             return result;
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
     }
 
@@ -970,12 +834,8 @@ public class MilvusUtils {
     public Map<String, String> gbiSearch(String question, String collectionName, String explainCollectionName, String dingId) {
         String rewriteQuestion = "";
         Map<String, String> result = new HashMap<>();
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
-        try {
-            client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
+        {
             //  向量化问题,加上新问题
             List<AiQueryHistory> historyList = aiQueryHistoryMapper.selectPage(new Page<>(1, 1), Wrappers.<AiQueryHistory>lambdaQuery()
                     .eq(AiQueryHistory::getUserId, dingId).eq(AiQueryHistory::getSource, "问数")
@@ -1130,12 +990,6 @@ public class MilvusUtils {
                         result.put("result", "暂无结果");
                     }
                 }
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
             }
 
             //保存记录，用于上下文对话
@@ -1153,14 +1007,6 @@ public class MilvusUtils {
             aiQueryHistoryMapper.insert(aiQueryHistory);
             result.put("id", aiQueryHistory.getId().toString());
             return result;
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    System.out.println("关闭 Milvus 客户端时发生错误");
-                }
-            }
         }
 
     }
@@ -1673,13 +1519,8 @@ public class MilvusUtils {
     }
 
     public Long processLlmBackMilvus(AiQueryHistory queryHistory, String collectionName) {
-        MilvusClientV2 client = null;
         Long id = UUIDConverter.generateSafeUUIDAsLong();
         try {
-            ConnectConfig config = ConnectConfig.builder()
-                    .uri(milvusUri)
-                    .build();
-            client = new MilvusClientV2(config);
             List<JsonObject> data = new ArrayList<>();
             JsonObject jsonObject = new JsonObject();
             Gson gson = new Gson();
@@ -1697,18 +1538,9 @@ public class MilvusUtils {
                     .data(data)
                     .build();
 
-            InsertResp insertResp = client.insert(insertReq);
+            InsertResp insertResp = milvusClient.insert(insertReq);
         } catch (Exception e){
             System.out.println("写入数据库失败" + e.getMessage());
-        }finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
         return id;
     }
@@ -1727,12 +1559,8 @@ public class MilvusUtils {
         String rewriteQuestion = question.trim().replace("\r", "").replace("\n", "");;
         VectorSearchRespVO result = new VectorSearchRespVO();
 
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
-        try {
-            client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
+        {
 
 //            // 根据最近一条问题，重写问题
 //            List<AiQueryHistory> historyList = aiQueryHistoryMapper.selectPage(new Page<>(1, 1), Wrappers.<AiQueryHistory>lambdaQuery()
@@ -1818,14 +1646,6 @@ public class MilvusUtils {
             result.setId(aiQueryHistory.getId().toString());
 
             return result;
-        } finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
     }
 

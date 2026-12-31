@@ -43,6 +43,7 @@ import io.milvus.v2.service.vector.response.QueryResp;
 import io.milvus.v2.service.vector.response.SearchResp;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -67,43 +68,30 @@ public class GoodsReviewService extends ServiceImpl<BiGoodsReviewMapper, BiGoods
     @Autowired
     private EmbeddingResourceManager embeddingResourceManager;
 
-    @Value("${milvus.uri}")
-    private String milvusUri;
+    @Autowired
+    @Lazy
+    private MilvusClientV2 milvusClient;
 
     public Integer questionPre(String question, String product, String productReviewTime, String compareProduct, String compareProductReviewTime, String collectionName) {
         Integer cost = 0;
         //纯向量
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
         try {
-            client = new MilvusClientV2(config);
             StringBuilder productFilter = new StringBuilder("goodsType == \""+product.split("&&")[1]+"\" and shopName == \"" + product.split("&&")[0] + "\"");
             if (StringUtils.isNotEmpty(productReviewTime)) {
                 productFilter.append(" and reviewDate >= \"").append(productReviewTime.split("&&")[0]).append("\" and reviewDate <= \"").append(productReviewTime.split("&&")[1]).append("\"");
             }
-            List<List<BiGoodsReview>> queryGoodsReviewListList = this.splitList(this.questionProduct(client, String.valueOf(productFilter),collectionName,question));
+            List<List<BiGoodsReview>> queryGoodsReviewListList = this.splitList(this.questionProduct(milvusClient, String.valueOf(productFilter),collectionName,question));
             cost += queryGoodsReviewListList.size()-1;
             if (null != compareProduct){
                 StringBuilder compareProductFilter = new StringBuilder("goodsType == \""+compareProduct.split("&&")[1]+"\" and shopName == \"" + compareProduct.split("&&")[0] + "\"");
                 if (StringUtils.isNotEmpty(compareProductReviewTime)) {
                     compareProductFilter.append(" and reviewDate >= \"").append(compareProductReviewTime.split("&&")[0]).append("\" and reviewDate <= \"").append(compareProductReviewTime.split("&&")[1]).append("\"");
                 }
-                List<List<BiGoodsReview>> queryCompareGoodsReviewListList = this.splitList(this.questionProduct(client, String.valueOf(compareProductFilter),collectionName,question));
+                List<List<BiGoodsReview>> queryCompareGoodsReviewListList = this.splitList(this.questionProduct(milvusClient, String.valueOf(compareProductFilter),collectionName,question));
                 cost += queryCompareGoodsReviewListList.size()-1;
             }
         }catch (Exception e){
             System.out.println("查询向量数据库失败" + e.getMessage());
-        }finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
         return cost;
     }
@@ -111,18 +99,13 @@ public class GoodsReviewService extends ServiceImpl<BiGoodsReviewMapper, BiGoods
     public GoodsReviewMilvus question(String question, String product, String productReviewTime, String compareProduct, String compareProductReviewTime, String collectionName) {
         //纯向量
         GoodsReviewMilvus result = new GoodsReviewMilvus();
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = null;
         try {
-            client = new MilvusClientV2(config);
             List<BiGoodsReview> goodsReviewList = new ArrayList<>();
             StringBuilder productFilter = new StringBuilder("goodsType == \""+product.split("&&")[1]+"\" and shopName == \"" + product.split("&&")[0] + "\"");
             if (StringUtils.isNotEmpty(productReviewTime)) {
                 productFilter.append(" and reviewDate >= \"").append(productReviewTime.split("&&")[0]).append("\" and reviewDate <= \"").append(productReviewTime.split("&&")[1]).append("\"");
             }
-            List<List<BiGoodsReview>> queryGoodsReviewListList = this.splitList(this.questionProduct(client, String.valueOf(productFilter),collectionName,question));
+            List<List<BiGoodsReview>> queryGoodsReviewListList = this.splitList(this.questionProduct(milvusClient, String.valueOf(productFilter),collectionName,question));
             for (int i = 0; i < queryGoodsReviewListList.size(); i++) {
                 String goodsReviews = aiModelUtils.getReviewRerank(queryGoodsReviewListList.get(i),question);
                 goodsReviewList.addAll(JSON.parseObject(goodsReviews, new TypeReference<List<BiGoodsReview>>() {}));
@@ -135,7 +118,7 @@ public class GoodsReviewService extends ServiceImpl<BiGoodsReviewMapper, BiGoods
                 if (StringUtils.isNotEmpty(compareProductReviewTime)) {
                     compareProductFilter.append(" and reviewDate >= \"").append(compareProductReviewTime.split("&&")[0]).append("\" and reviewDate <= \"").append(compareProductReviewTime.split("&&")[1]).append("\"");
                 }
-                List<List<BiGoodsReview>> queryCompareGoodsReviewListList = this.splitList(this.questionProduct(client, String.valueOf(compareProductFilter),collectionName,question));
+                List<List<BiGoodsReview>> queryCompareGoodsReviewListList = this.splitList(this.questionProduct(milvusClient, String.valueOf(compareProductFilter),collectionName,question));
                 for (int i = 0; i < queryCompareGoodsReviewListList.size(); i++) {
                     String goodsReviews = aiModelUtils.getReviewRerank(queryCompareGoodsReviewListList.get(i),question);
                     comparegoodsReviewList.addAll(JSON.parseObject(goodsReviews, new TypeReference<List<BiGoodsReview>>() {}));
@@ -145,15 +128,6 @@ public class GoodsReviewService extends ServiceImpl<BiGoodsReviewMapper, BiGoods
             }
         }catch (Exception e){
             System.out.println("查询向量数据库失败" + e.getMessage());
-        }finally {
-            if (client != null) {
-                try {
-                    client.close();
-                } catch (Exception e) {
-                    // 记录关闭异常，但不抛出
-                    System.err.println("关闭 Milvus 客户端时发生错误: " + e.getMessage());
-                }
-            }
         }
 
         //处理词云
@@ -283,10 +257,7 @@ public class GoodsReviewService extends ServiceImpl<BiGoodsReviewMapper, BiGoods
                         .eq(BiGoodsReview::getChannel, record.getChannel()));
 
                 if (CollectionUtil.isEmpty(exist)){
-                    ConnectConfig config = ConnectConfig.builder()
-                            .uri(milvusUri)
-                            .build();
-                    MilvusClientV2 client = new MilvusClientV2(config);
+                    MilvusClientV2 client = this.milvusClient;
                     String sentimentResult = aiModelUtils.getTextSentiment(record.getGoodsReview());
                     if (sentimentResult.contains("positive")) {
                         record.setSentiment("positive");
@@ -337,10 +308,7 @@ public class GoodsReviewService extends ServiceImpl<BiGoodsReviewMapper, BiGoods
      * @throws Exception if collection creation, data insertion, sentiment detection, embedding, or database operations fail
      */
     public void test() throws Exception {
-        ConnectConfig config = ConnectConfig.builder()
-                .uri(milvusUri)
-                .build();
-        MilvusClientV2 client = new MilvusClientV2(config);
+        MilvusClientV2 client = this.milvusClient;
         Boolean response = client.hasCollection(
                 HasCollectionReq.builder()
                         .collectionName("goods_review")

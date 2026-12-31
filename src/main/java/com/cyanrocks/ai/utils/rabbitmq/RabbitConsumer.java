@@ -28,12 +28,12 @@ import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.rabbit.support.ListenerExecutionFailedException;
 import org.springframework.amqp.support.AmqpHeaders;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.messaging.handler.annotation.Header;
@@ -75,6 +75,9 @@ public class RabbitConsumer {
     private AiMilvusPdfMarkdownMapper aiMilvusPdfMarkdownMapper;
     @Autowired
     private HttpClientService httpClientService;
+    @Autowired
+    @Qualifier("defaultHttpClient")
+    private CloseableHttpClient httpClient;
     @Value("${wechat.kefu.secret}")
     private String secret;
     @Value("${wechat.kefu.cropid}")
@@ -250,7 +253,6 @@ public class RabbitConsumer {
             Map<String, String> searchResult = milvusUtils.semanticSearch2(question, null, "pdf_markdown"
                     , sMsgObject.getJSONObject("from").getString("userid"), "AAT孵化项目组","callWithMessageWithImg");
 
-            CloseableHttpClient httpClient = HttpClients.createDefault();
             HttpPost httpPost = new HttpPost(sMsgObject.getString("response_url").trim());
             httpPost.setHeader("Content-Type", "application/json");
 
@@ -357,7 +359,6 @@ public class RabbitConsumer {
             Map<String, String> searchResult = milvusUtils.semanticSearch3(question, files, "pdf_markdown"
                     , rabbitObject.getString("touser"), "AAT孵化项目组","callWithMessageWithImg");
 
-            CloseableHttpClient httpClient = HttpClients.createDefault();
             HttpPost sendPost = new HttpPost("https://qyapi.weixin.qq.com/cgi-bin/kf/send_msg?access_token="+token);
             sendPost.setHeader("Content-Type", "application/json");
             JSONObject sendReq = new JSONObject();

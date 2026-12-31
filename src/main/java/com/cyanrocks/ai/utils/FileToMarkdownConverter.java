@@ -25,7 +25,6 @@ import org.apache.http.client.methods.HttpPost;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.apache.pdfbox.multipdf.Splitter;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -37,6 +36,7 @@ import org.apache.tika.metadata.Metadata;
 import org.apache.tika.mime.MimeTypes;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -91,6 +91,9 @@ public class FileToMarkdownConverter {
     private RabbitTemplate rabbitTemplate;
     @Autowired
     private StringRedisTemplate redisTemplate;
+    @Autowired
+    @Qualifier("llmHttpClient")
+    private CloseableHttpClient httpClient;
 
     /**
      * Ingests an uploaded file, extracts or generates text/markdown (synchronously or by enqueuing PDF chunks), persists an initial DB record, uploads artifacts to OSS, and writes extracted data into Milvus.
@@ -536,7 +539,7 @@ public class FileToMarkdownConverter {
         String base64Image = imageToBase64(image);
 
         for (int attempt = 0; attempt < MAX_RETRIES; attempt++) {
-            try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            try {
                 // 创建HTTP POST请求
                 HttpPost httpPost = new HttpPost(API_URL);
                 httpPost.setHeader("Authorization", "Bearer " + dashscopeApiKey);
